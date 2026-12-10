@@ -23,9 +23,9 @@ llm = ChatOpenAI(
     temperature=0.0,
 )
 
-# Define sensitive data
-# The model will only see the keys (x_name, x_password) but never the actual values
-sensitive_data = {'x_name': 'magnus', 'x_password': '12345678'}
+# Define sensitive data, bound to the domain where each secret may be used.
+# The model will only see the placeholders (x_name, x_password) but never the actual values
+sensitive_data = {'x.com': {'x_name': 'your-username', 'x_password': 'your-password'}}
 
 # Use the placeholder names in your task description
 task = 'go to x.com and login with x_name and x_password then write a post about the meaning of life'
@@ -42,8 +42,12 @@ if __name__ == '__main__':
 
 In this example:
 1. The model only sees `x_name` and `x_password` as placeholders.
-2. When the model wants to use your password it outputs x_password - and we replace it with the actual value.
+2. When the model wants to use your password it outputs x_password - and we replace it with the actual value, but only when typing into an input field whose page (or iframe) is on `x.com` or one of its subdomains.
 3. When your password is visable on the current page, we replace it in the LLM input - so that the model never has it in its state. 
+
+Placeholders are never replaced in navigation actions (`go_to_url`, `open_tab`, `search_google`) or in other built-in actions such as `send_keys` and `done`. Custom actions get a placeholder replaced only when the current page is on a domain the secret is bound to; register them with `substitute_secrets=False` to opt out.
+
+The older flat format `{'x_password': '...'}` is not bound to any domain, so its placeholders are never replaced. Content on any page the agent visits can try to make the model type a placeholder into a form, so every secret must be bound to the domains it belongs to.
 
 Warning: Vision models still see the image of the page - where the sensitive data might be visible.
 

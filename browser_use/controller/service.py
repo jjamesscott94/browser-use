@@ -22,6 +22,7 @@ from browser_use.controller.views import (
 	SendKeysAction,
 	SwitchTabAction,
 )
+from browser_use.sensitive_data import SensitiveData
 from browser_use.utils import time_execution_async, time_execution_sync
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,10 @@ class Controller:
 		self.output_model = output_model
 		self.registry = Registry(exclude_actions)
 		self._register_default_actions()
+		# Built-in actions never receive secrets through generic substitution: they navigate,
+		# report to the user, or act on whatever frame has focus. input_text binds secrets itself.
+		for registered in self.registry.registry.actions.values():
+			registered.substitute_secrets = False
 
 	def _register_default_actions(self):
 		"""Register all default browser actions"""
@@ -125,7 +130,7 @@ class Controller:
 			'Input text into a input interactive element',
 			param_model=InputTextAction,
 		)
-		async def input_text(params: InputTextAction, browser: BrowserContext):
+		async def input_text(params: InputTextAction, browser: BrowserContext, sensitive_data: Optional[SensitiveData] = None):
 			session = await browser.get_session()
 			state = session.cached_state
 
@@ -133,7 +138,7 @@ class Controller:
 				raise Exception(f'Element index {params.index} does not exist - retry or use alternative actions')
 
 			element_node = state.selector_map[params.index]
-			await browser._input_text_element_node(element_node, params.text)
+			await browser._input_text_element_node(element_node, params.text, sensitive_data)
 			msg = f'⌨️  Input {params.text} into index {params.index}'
 			logger.info(msg)
 			logger.debug(f'Element xpath: {element_node.xpath}')
@@ -449,7 +454,7 @@ class Controller:
 		check_break_if_paused: Callable[[], bool],
 		check_for_new_elements: bool = True,
 		page_extraction_llm: Optional[BaseChatModel] = None,
-		sensitive_data: Optional[Dict[str, str]] = None,
+		sensitive_data: Optional[SensitiveData] = None,
 		available_file_paths: Optional[list[str]] = None,
 	) -> list[ActionResult]:
 		"""Execute multiple actions"""
@@ -495,7 +500,7 @@ class Controller:
 		action: ActionModel,
 		browser_context: BrowserContext,
 		page_extraction_llm: Optional[BaseChatModel] = None,
-		sensitive_data: Optional[Dict[str, str]] = None,
+		sensitive_data: Optional[SensitiveData] = None,
 		available_file_paths: Optional[list[str]] = None,
 	) -> ActionResult:
 		"""Execute an action"""
