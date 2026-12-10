@@ -20,6 +20,7 @@ from browser_use.agent.message_manager.views import MessageHistory, MessageMetad
 from browser_use.agent.prompts import AgentMessagePrompt, SystemPrompt
 from browser_use.agent.views import ActionResult, AgentOutput, AgentStepInfo
 from browser_use.browser.views import BrowserState
+from browser_use.sensitive_data import SensitiveData, all_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,7 @@ class MessageManager:
 		max_error_length: int = 400,
 		max_actions_per_step: int = 10,
 		message_context: Optional[str] = None,
-		sensitive_data: Optional[Dict[str, str]] = None,
+		sensitive_data: Optional[SensitiveData] = None,
 	):
 		self.llm = llm
 		self.system_prompt_class = system_prompt_class
@@ -68,8 +69,9 @@ class MessageManager:
 		self._add_message_with_tokens(task_message)
 
 		if self.sensitive_data:
-			info = f'Here are placeholders for sensitve data: {list(self.sensitive_data.keys())}'
-			info += 'To use them, write <secret>the placeholder name</secret>'
+			info = f'Here are placeholders for sensitve data: {list(all_secrets(self.sensitive_data).keys())}'
+			info += 'To use them, write <secret>the placeholder name</secret>. '
+			info += 'Each one only works in input fields on the website it belongs to.'
 			info_message = HumanMessage(content=info)
 			self._add_message_with_tokens(info_message)
 
@@ -222,8 +224,9 @@ class MessageManager:
 		def replace_sensitive(value: str) -> str:
 			if not self.sensitive_data:
 				return value
-			for key, val in self.sensitive_data.items():
-				value = value.replace(val, f'<secret>{key}</secret>')
+			for key, val in all_secrets(self.sensitive_data).items():
+				if val:
+					value = value.replace(val, f'<secret>{key}</secret>')
 			return value
 
 		if isinstance(message.content, str):

@@ -47,6 +47,7 @@ from browser_use.dom.history_tree_processor.service import (
 	DOMHistoryElement,
 	HistoryTreeProcessor,
 )
+from browser_use.sensitive_data import SensitiveData, has_unbound_secrets
 from browser_use.telemetry.service import ProductTelemetry
 from browser_use.telemetry.views import (
 	AgentEndTelemetryEvent,
@@ -80,7 +81,7 @@ class Agent:
 		validate_output: bool = False,
 		message_context: Optional[str] = None,
 		generate_gif: bool | str = True,
-		sensitive_data: Optional[Dict[str, str]] = None,
+		sensitive_data: Optional[SensitiveData] = None,
 		available_file_paths: Optional[list[str]] = None,
 		include_attributes: list[str] = [
 			'title',
@@ -108,6 +109,11 @@ class Agent:
 	):
 		self.agent_id = str(uuid.uuid4())  # unique identifier for the agent
 		self.sensitive_data = sensitive_data
+		if has_unbound_secrets(sensitive_data):
+			logger.warning(
+				'sensitive_data entries in the flat {placeholder: value} format are not bound to a domain and will '
+				'never be substituted. Use {domain: {placeholder: value}} instead.'
+			)
 		if not page_extraction_llm:
 			self.page_extraction_llm = llm
 		else:

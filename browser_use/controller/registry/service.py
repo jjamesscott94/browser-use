@@ -11,6 +11,7 @@ from browser_use.controller.registry.views import (
 	ActionRegistry,
 	RegisteredAction,
 )
+from browser_use.sensitive_data import SensitiveData, replace_secrets, secrets_for_url
 from browser_use.telemetry.service import ProductTelemetry
 from browser_use.telemetry.views import (
 	ControllerRegisteredFunctionsTelemetryEvent,
@@ -32,7 +33,7 @@ class Registry:
 		params = {
 			name: (param.annotation, ... if param.default == param.empty else param.default)
 			for name, param in sig.parameters.items()
-			if name != 'browser' and name != 'page_extraction_llm' and name != 'available_file_paths'
+			if name not in ('browser', 'page_extraction_llm', 'available_file_paths', 'sensitive_data')
 		}
 		# TODO: make the types here work
 		return create_model(
@@ -45,8 +46,15 @@ class Registry:
 		self,
 		description: str,
 		param_model: Optional[Type[BaseModel]] = None,
+		substitute_secrets: bool = True,
 	):
-		"""Decorator for registering actions"""
+		"""Decorator for registering actions
+
+		Actions that declare a `sensitive_data` parameter receive the raw mapping and must
+		bind secrets to the document they act on themselves. For other actions, placeholders
+		are replaced only with secrets bound to the current page's host, and only if
+		`substitute_secrets` is True.
+		"""
 
 		def decorator(func: Callable):
 			# Skip registration if action is in exclude_actions
@@ -75,6 +83,7 @@ class Registry:
 				description=description,
 				function=wrapped_func,
 				param_model=actual_param_model,
+				substitute_secrets=substitute_secrets,
 			)
 			self.registry.actions[func.__name__] = action
 			return func
@@ -87,7 +96,7 @@ class Registry:
 		params: dict,
 		browser: Optional[BrowserContext] = None,
 		page_extraction_llm: Optional[BaseChatModel] = None,
-		sensitive_data: Optional[Dict[str, str]] = None,
+		sensitive_data: Optional[SensitiveData] = None,
 		available_file_paths: Optional[list[str]] = None,
 	) -> Any:
 		"""Execute a registered action"""
@@ -105,9 +114,6 @@ class Registry:
 			is_pydantic = parameters and issubclass(parameters[0].annotation, BaseModel)
 			parameter_names = [param.name for param in parameters]
 
-			if sensitive_data:
-				validated_params = self._replace_sensitive_data(validated_params, sensitive_data)
-
 			if 'browser' in parameter_names and not browser:
 				raise ValueError(f'Action {action_name} requires browser but none provided.')
 			if 'page_extraction_llm' in parameter_names and not page_extraction_llm:
@@ -122,6 +128,11 @@ class Registry:
 				extra_args['page_extraction_llm'] = page_extraction_llm
 			if 'available_file_paths' in parameter_names:
 				extra_args['available_file_paths'] = available_file_paths
+			if 'sensitive_data' in parameter_names:
+				extra_args['sensitive_data'] = sensitive_data
+			elif sensitive_data and action.substitute_secrets and browser:
+				page = await browser.get_current_page()
+				validated_params = self._replace_sensitive_data(validated_params, secrets_for_url(sensitive_data, page.url))
 			if is_pydantic:
 				return await action.function(validated_params, **extra_args)
 			return await action.function(**validated_params.model_dump(), **extra_args)
@@ -129,29 +140,12 @@ class Registry:
 		except Exception as e:
 			raise RuntimeError(f'Error executing action {action_name}: {str(e)}') from e
 
-	def _replace_sensitive_data(self, params: BaseModel, sensitive_data: Dict[str, str]) -> BaseModel:
-		"""Replaces the sensitive data in the params"""
-		# if there are any str with <secret>placeholder</secret> in the params, replace them with the actual value from sensitive_data
-
-		import re
-
-		secret_pattern = re.compile(r'<secret>(.*?)</secret>')
-
-		def replace_secrets(value):
-			if isinstance(value, str):
-				matches = secret_pattern.findall(value)
-				for placeholder in matches:
-					if placeholder in sensitive_data:
-						value = value.replace(f'<secret>{placeholder}</secret>', sensitive_data[placeholder])
-				return value
-			elif isinstance(value, dict):
-				return {k: replace_secrets(v) for k, v in value.items()}
-			elif isinstance(value, list):
-				return [replace_secrets(v) for v in value]
-			return value
-
+	def _replace_sensitive_data(self, params: BaseModel, secrets: Dict[str, str]) -> BaseModel:
+		"""Replaces `<secret>placeholder</secret>` in the params with values from `secrets`"""
+		if not secrets:
+			return params
 		for key, value in params.model_dump().items():
-			params.__dict__[key] = replace_secrets(value)
+			params.__dict__[key] = replace_secrets(value, secrets)
 		return params
 
 	def create_action_model(self) -> Type[ActionModel]:

@@ -26,6 +26,7 @@ from playwright.async_api import (
 from browser_use.browser.views import BrowserError, BrowserState, TabInfo, URLNotAllowedError
 from browser_use.dom.service import DomService
 from browser_use.dom.views import DOMElementNode, SelectorMap
+from browser_use.sensitive_data import SensitiveData, replace_secrets, secrets_for_url
 from browser_use.utils import time_execution_sync
 
 if TYPE_CHECKING:
@@ -909,7 +910,9 @@ class BrowserContext:
 			logger.error(f'Failed to locate element: {str(e)}')
 			return None
 
-	async def _input_text_element_node(self, element_node: DOMElementNode, text: str):
+	async def _input_text_element_node(
+		self, element_node: DOMElementNode, text: str, sensitive_data: Optional[SensitiveData] = None
+	):
 		try:
 			# Highlight before typing
 			if element_node.highlight_index is not None:
@@ -920,6 +923,13 @@ class BrowserContext:
 
 			if element_handle is None:
 				raise Exception(f'Element: {repr(element_node)} not found')
+
+			if sensitive_data:
+				# Bind secrets to the frame that owns this exact handle, not the top-level page.
+				# The handle belongs to one document, so if the frame navigates away typing fails
+				# instead of reaching the new document.
+				frame = await element_handle.owner_frame()
+				text = replace_secrets(text, secrets_for_url(sensitive_data, frame.url if frame else None))
 
 			await element_handle.scroll_into_view_if_needed(timeout=2500)
 			await element_handle.fill('')
