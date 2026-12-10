@@ -335,14 +335,24 @@ class Agent:
 			self._last_result = result
 
 		finally:
-			actions = [a.model_dump(exclude_unset=True) for a in model_output.action] if model_output else []
+			# Telemetry carries action names only: parameter values and error text can hold task content.
+			action_names = (
+				[
+					name
+					for a in model_output.action
+					for name in a.model_dump(exclude_unset=True)
+					if name in type(a).model_fields
+				]
+				if model_output
+				else []
+			)
 			self.telemetry.capture(
 				AgentStepTelemetryEvent(
 					agent_id=self.agent_id,
 					step=self.n_steps,
-					actions=actions,
+					actions=action_names,
 					consecutive_failures=self.consecutive_failures,
-					step_error=[r.error for r in result if r.error] if result else ['No result'],
+					step_error_count=sum(1 for r in result if r.error) if result else 1,
 				)
 			)
 			if not result:
@@ -520,7 +530,6 @@ class Agent:
 			AgentRunTelemetryEvent(
 				agent_id=self.agent_id,
 				use_vision=self.use_vision,
-				task=self.task,
 				model_name=self.model_name,
 				chat_model_library=self.chat_model_library,
 				version=self.version,
@@ -576,7 +585,7 @@ class Agent:
 					success=self.history.is_done(),
 					steps=self.n_steps,
 					max_steps_reached=self.n_steps >= max_steps,
-					errors=self.history.errors(),
+					error_count=len(self.history.errors()),
 				)
 			)
 

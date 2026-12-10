@@ -33,9 +33,9 @@ class ControllerRegisteredFunctionsTelemetryEvent(BaseTelemetryEvent):
 class AgentStepTelemetryEvent(BaseTelemetryEvent):
 	agent_id: str
 	step: int
-	step_error: list[str]
+	step_error_count: int
 	consecutive_failures: int
-	actions: list[dict]
+	actions: list[str]
 	name: str = 'agent_step'
 
 
@@ -43,7 +43,6 @@ class AgentStepTelemetryEvent(BaseTelemetryEvent):
 class AgentRunTelemetryEvent(BaseTelemetryEvent):
 	agent_id: str
 	use_vision: bool
-	task: str
 	model_name: str
 	chat_model_library: str
 	version: str
@@ -57,5 +56,5 @@ class AgentEndTelemetryEvent(BaseTelemetryEvent):
 	steps: int
 	max_steps_reached: bool
 	success: bool
-	errors: list[str]
+	error_count: int
 	name: str = 'agent_end'
