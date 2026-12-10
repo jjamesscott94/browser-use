@@ -12,6 +12,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Optional, TypedDict
+from urllib.parse import urljoin
 
 from playwright.async_api import Browser as PlaywrightBrowser
 from playwright.async_api import (
@@ -21,6 +22,7 @@ from playwright.async_api import (
 	ElementHandle,
 	FrameLocator,
 	Page,
+	Route,
 )
 
 from browser_use.browser.views import BrowserError, BrowserState, TabInfo, URLNotAllowedError
@@ -254,6 +256,9 @@ class BrowserContext:
 				record_video_size=self.config.browser_window_size,
 				locale=self.config.locale,
 			)
+
+		if self.config.allowed_domains:
+			await context.route('**/*', self._gate_navigation)
 
 		if self.config.trace_path:
 			await context.tracing.start(screenshots=True, snapshots=True, sources=True)
@@ -528,6 +533,45 @@ class BrowserContext:
 		except Exception as e:
 			logger.error(f'Error checking URL allowlist: {str(e)}')
 			return False
+
+	async def _gate_navigation(self, route: Route) -> None:
+		"""Abort navigations to non-allowed URLs before the request leaves the browser."""
+		request = route.request
+		if not request.is_navigation_request():
+			await route.fallback()
+			return
+
+		if not self._is_url_allowed(request.url):
+			logger.warning(f'Blocked navigation to non-allowed URL: {request.url}')
+			await route.abort('blockedbyclient')
+			return
+
+		# Playwright only routes the first URL of a redirect chain, so each redirect is resolved here
+		# and the next hop is issued as a new navigation, which passes through this gate again.
+		try:
+			response = await route.fetch(max_redirects=0)
+		except Exception as e:
+			logger.debug(f'Navigation request failed: {request.url}: {e}')
+			await route.abort('failed')
+			return
+
+		location = response.headers.get('location')
+		if 300 <= response.status < 400 and location:
+			target = urljoin(request.url, location)
+			if not self._is_url_allowed(target):
+				logger.warning(f'Blocked redirect to non-allowed URL: {target}')
+				await route.abort('blockedbyclient')
+				return
+			target_js = json.dumps(target).replace('<', '\\u003c')
+			await route.fulfill(
+				status=200,
+				content_type='text/html; charset=utf-8',
+				headers={'Cache-Control': 'no-store'},
+				body=f'<!DOCTYPE html><script>location.replace({target_js})</script>',
+			)
+			return
+
+		await route.fulfill(response=response)
 
 	async def _check_and_handle_navigation(self, page: Page) -> None:
 		"""Check if current page URL is allowed and handle if not."""
