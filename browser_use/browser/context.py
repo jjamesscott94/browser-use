@@ -10,6 +10,8 @@ import os
 import re
 import time
 import uuid
+import weakref
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Optional, TypedDict
 
@@ -21,6 +23,8 @@ from playwright.async_api import (
 	ElementHandle,
 	FrameLocator,
 	Page,
+	Request,
+	Route,
 )
 
 from browser_use.browser.views import BrowserError, BrowserState, TabInfo, URLNotAllowedError
@@ -148,6 +152,9 @@ class BrowserContext:
 
 		# Initialize these as None - they'll be set up when needed
 		self.session: BrowserSession | None = None
+
+		# Main-frame navigations refused by the allowlist route guard, keyed by page
+		self._blocked_navigations: 'weakref.WeakKeyDictionary[Page, str]' = weakref.WeakKeyDictionary()
 
 	async def __aenter__(self):
 		"""Async context manager entry"""
@@ -514,23 +521,88 @@ class BrowserContext:
 			from urllib.parse import urlparse
 
 			parsed_url = urlparse(url)
-			domain = parsed_url.netloc.lower()
 
-			# Remove port number if present
-			if ':' in domain:
-				domain = domain.split(':')[0]
+			# Browsers navigate to the host after '@', so any userinfo makes the
+			# authority ambiguous to a naive reader and is never allowed.
+			if '@' in parsed_url.netloc or parsed_url.username is not None or parsed_url.password is not None:
+				return False
+			if parsed_url.scheme.lower() not in ('http', 'https'):
+				return False
 
-			# Check if domain matches any allowed domain pattern
+			domain = (parsed_url.hostname or '').rstrip('.').lower()
+			# Browsers decode or reinterpret characters such as '%' and '\' in the host,
+			# so only plain host names are compared against the allowlist.
+			if not re.fullmatch(r'[\w-]+(\.[\w-]+)*', domain):
+				return False
+
 			return any(
-				domain == allowed_domain.lower() or domain.endswith('.' + allowed_domain.lower())
+				domain == allowed_domain.lower().rstrip('.') or domain.endswith('.' + allowed_domain.lower().rstrip('.'))
 				for allowed_domain in self.config.allowed_domains
 			)
 		except Exception as e:
 			logger.error(f'Error checking URL allowlist: {str(e)}')
 			return False
 
+	async def _enforce_allowed_navigation(self, route: Route, request: Request) -> None:
+		"""Abort main-frame navigation requests to URLs outside the allowlist before they are sent."""
+		try:
+			if request.is_navigation_request() and not self._is_url_allowed(request.url):
+				try:
+					frame = request.frame
+				except Exception:
+					# Popups request their first document before the frame exists.
+					frame = None
+				if frame is None or frame.parent_frame is None:
+					logger.warning(f'Blocked navigation to non-allowed URL: {request.url}')
+					page = frame.page if frame is not None else (self.session.current_page if self.session else None)
+					if page is not None:
+						self._blocked_navigations[page] = request.url
+					await route.abort('blockedbyclient')
+					return
+		except Exception as e:
+			logger.error(f'Error enforcing URL allowlist, blocking request: {str(e)}')
+			try:
+				await route.abort('blockedbyclient')
+			except Exception:
+				pass
+			return
+		await route.fallback()
+
+	@asynccontextmanager
+	async def _allowlist_guard(self):
+		"""Refuse disallowed main-frame navigations at request time while an agent action runs.
+
+		Checking the request the browser is about to send covers every way the action can
+		navigate (typed URLs, links, scripts, popups), before the target host is contacted.
+		"""
+		if not self.config.allowed_domains:
+			yield
+			return
+
+		session = await self.get_session()
+		context = session.context
+		self._blocked_navigations.clear()
+		handler = self._enforce_allowed_navigation
+		await context.route('**/*', handler)
+		try:
+			yield
+		finally:
+			try:
+				await context.unroute('**/*', handler)
+			except Exception as e:
+				logger.debug(f'Failed to remove allowlist route guard: {str(e)}')
+
 	async def _check_and_handle_navigation(self, page: Page) -> None:
 		"""Check if current page URL is allowed and handle if not."""
+		blocked_url = self._blocked_navigations.pop(page, None)
+		if blocked_url is not None:
+			if not self._is_url_allowed(page.url):
+				try:
+					await self.go_back()
+				except Exception as e:
+					logger.error(f'Failed to go back after blocking non-allowed URL: {str(e)}')
+			raise URLNotAllowedError(f'Navigation to non-allowed URL: {blocked_url}')
+
 		if not self._is_url_allowed(page.url):
 			logger.warning(f'Navigation to non-allowed URL detected: {page.url}')
 			try:
@@ -545,8 +617,15 @@ class BrowserContext:
 			raise BrowserError(f'Navigation to non-allowed URL: {url}')
 
 		page = await self.get_current_page()
-		await page.goto(url)
-		await page.wait_for_load_state()
+		async with self._allowlist_guard():
+			try:
+				await page.goto(url)
+				await page.wait_for_load_state()
+			except Exception:
+				if page in self._blocked_navigations:
+					await self._check_and_handle_navigation(page)
+				raise
+		await self._check_and_handle_navigation(page)
 
 	async def refresh_page(self):
 		"""Refresh the current page"""
@@ -970,17 +1049,22 @@ class BrowserContext:
 					await page.wait_for_load_state()
 					await self._check_and_handle_navigation(page)
 
-			try:
-				return await perform_click(lambda: element_handle.click(timeout=1500))
-			except URLNotAllowedError as e:
-				raise e
-			except Exception:
+			async with self._allowlist_guard():
 				try:
-					return await perform_click(lambda: page.evaluate('(el) => el.click()', element_handle))
+					return await perform_click(lambda: element_handle.click(timeout=1500))
 				except URLNotAllowedError as e:
 					raise e
-				except Exception as e:
-					raise Exception(f'Failed to click element: {str(e)}')
+				except Exception:
+					if page in self._blocked_navigations:
+						await self._check_and_handle_navigation(page)
+					try:
+						return await perform_click(lambda: page.evaluate('(el) => el.click()', element_handle))
+					except URLNotAllowedError as e:
+						raise e
+					except Exception as e:
+						if page in self._blocked_navigations:
+							await self._check_and_handle_navigation(page)
+						raise Exception(f'Failed to click element: {str(e)}')
 
 		except URLNotAllowedError as e:
 			raise e
@@ -1034,8 +1118,14 @@ class BrowserContext:
 		page = await self.get_current_page()
 
 		if url:
-			await page.goto(url)
-			await self._wait_for_page_and_frames_load(timeout_overwrite=1)
+			async with self._allowlist_guard():
+				try:
+					await page.goto(url)
+				except Exception:
+					if page in self._blocked_navigations:
+						await self._check_and_handle_navigation(page)
+					raise
+				await self._wait_for_page_and_frames_load(timeout_overwrite=1)
 
 	# endregion
 
