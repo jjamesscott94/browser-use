@@ -20,6 +20,7 @@ from browser_use.agent.message_manager.views import MessageHistory, MessageMetad
 from browser_use.agent.prompts import AgentMessagePrompt, SystemPrompt
 from browser_use.agent.views import ActionResult, AgentOutput, AgentStepInfo
 from browser_use.browser.views import BrowserState
+from browser_use.utils import redact_sensitive_data
 
 logger = logging.getLogger(__name__)
 
@@ -220,11 +221,7 @@ class MessageManager:
 		"""Filter out sensitive data from the message"""
 
 		def replace_sensitive(value: str) -> str:
-			if not self.sensitive_data:
-				return value
-			for key, val in self.sensitive_data.items():
-				value = value.replace(val, f'<secret>{key}</secret>')
-			return value
+			return redact_sensitive_data(value, self.sensitive_data)
 
 		if isinstance(message.content, str):
 			message.content = replace_sensitive(message.content)
