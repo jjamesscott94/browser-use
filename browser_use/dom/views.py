@@ -8,6 +8,14 @@ from browser_use.dom.history_tree_processor.view import CoordinateSet, HashedDom
 if TYPE_CHECKING:
 	from .views import DOMElementNode
 
+# Limits on a captured DOM tree. The page is untrusted, so capture, parsing and every walk
+# of the tree stay within these. Depth is root-inclusive (the capture root is depth 1).
+MAX_DOM_DEPTH = 64
+MAX_DOM_NODES = 2000
+MAX_ATTRIBUTE_CHARS = 8192
+MAX_TEXT_CHARS = 8192
+MAX_DOM_TOTAL_CHARS = 2_000_000
+
 
 @dataclass(frozen=False)
 class DOMBaseNode:
@@ -83,9 +91,10 @@ class DOMElementNode(DOMBaseNode):
 
 	def get_all_text_till_next_clickable_element(self, max_depth: int = -1) -> str:
 		text_parts = []
+		depth_limit = MAX_DOM_DEPTH - 1 if max_depth == -1 else min(max_depth, MAX_DOM_DEPTH - 1)
 
 		def collect_text(node: DOMBaseNode, current_depth: int) -> None:
-			if max_depth != -1 and current_depth > max_depth:
+			if current_depth > depth_limit:
 				return
 
 			# Skip this branch if we hit a highlighted element (except for the current node)
@@ -106,6 +115,8 @@ class DOMElementNode(DOMBaseNode):
 		formatted_text = []
 
 		def process_node(node: DOMBaseNode, depth: int) -> None:
+			if depth >= MAX_DOM_DEPTH:
+				return
 			if isinstance(node, DOMElementNode):
 				# Add element with highlight_index
 				if node.highlight_index is not None:
@@ -130,17 +141,18 @@ class DOMElementNode(DOMBaseNode):
 		process_node(self, 0)
 		return '\n'.join(formatted_text)
 
-	def get_file_upload_element(self, check_siblings: bool = True) -> Optional['DOMElementNode']:
+	def get_file_upload_element(self, check_siblings: bool = True, _depth: int = 1) -> Optional['DOMElementNode']:
 		# Check if current element is a file input
 		if self.tag_name == 'input' and self.attributes.get('type') == 'file':
 			return self
 
 		# Check children
-		for child in self.children:
-			if isinstance(child, DOMElementNode):
-				result = child.get_file_upload_element(check_siblings=False)
-				if result:
-					return result
+		if _depth < MAX_DOM_DEPTH:
+			for child in self.children:
+				if isinstance(child, DOMElementNode):
+					result = child.get_file_upload_element(check_siblings=False, _depth=_depth + 1)
+					if result:
+						return result
 
 		# Check siblings only for the initial call
 		if check_siblings and self.parent:
@@ -165,20 +177,21 @@ class ElementTreeSerializer:
 
 	@staticmethod
 	def dom_element_node_to_json(element_tree: DOMElementNode) -> dict:
-		def node_to_dict(node: DOMBaseNode) -> dict:
+		def node_to_dict(node: DOMBaseNode, depth: int) -> dict:
 			if isinstance(node, DOMTextNode):
 				return {'type': 'text', 'text': node.text}
 			elif isinstance(node, DOMElementNode):
+				children = node.children if depth < MAX_DOM_DEPTH else []
 				return {
 					'type': 'element',
 					'tag_name': node.tag_name,
 					'attributes': node.attributes,
 					'highlight_index': node.highlight_index,
-					'children': [node_to_dict(child) for child in node.children],
+					'children': [node_to_dict(child, depth + 1) for child in children],
 				}
 			return {}
 
-		return node_to_dict(element_tree)
+		return node_to_dict(element_tree, 1)
 
 
 SelectorMap = dict[int, DOMElementNode]

@@ -1,11 +1,16 @@
 import logging
 from importlib import resources
-from typing import Optional
+from typing import Iterator, Optional
 
 from playwright.async_api import Page
 
 from browser_use.dom.history_tree_processor.view import Coordinates
 from browser_use.dom.views import (
+	MAX_ATTRIBUTE_CHARS,
+	MAX_DOM_DEPTH,
+	MAX_DOM_NODES,
+	MAX_DOM_TOTAL_CHARS,
+	MAX_TEXT_CHARS,
 	CoordinateSet,
 	DOMBaseNode,
 	DOMElementNode,
@@ -16,6 +21,8 @@ from browser_use.dom.views import (
 )
 
 logger = logging.getLogger(__name__)
+
+_EXHAUSTED = object()
 
 
 class DomService:
@@ -47,6 +54,11 @@ class DomService:
 			'doHighlightElements': highlight_elements,
 			'focusHighlightIndex': focus_element,
 			'viewportExpansion': viewport_expansion,
+			'maxDepth': MAX_DOM_DEPTH,
+			'maxNodes': MAX_DOM_NODES,
+			'maxAttributeChars': MAX_ATTRIBUTE_CHARS,
+			'maxTextChars': MAX_TEXT_CHARS,
+			'maxTotalChars': MAX_DOM_TOTAL_CHARS,
 		}
 
 		eval_page = await self.page.evaluate(js_code, args)  # This is quite big, so be careful
@@ -60,15 +72,16 @@ class DomService:
 	def _create_selector_map(self, element_tree: DOMElementNode) -> SelectorMap:
 		selector_map = {}
 
-		def process_node(node: DOMBaseNode):
+		def process_node(node: DOMBaseNode, depth: int):
 			if isinstance(node, DOMElementNode):
 				if node.highlight_index is not None:
 					selector_map[node.highlight_index] = node
 
-				for child in node.children:
-					process_node(child)
+				if depth < MAX_DOM_DEPTH:
+					for child in node.children:
+						process_node(child, depth + 1)
 
-		process_node(element_tree)
+		process_node(element_tree, 1)
 		return selector_map
 
 	def _parse_node(
@@ -76,13 +89,46 @@ class DomService:
 		node_data: dict,
 		parent: Optional[DOMElementNode] = None,
 	) -> Optional[DOMBaseNode]:
-		if not node_data:
+		"""Parse the tree returned by buildDomTree.js iteratively, keeping at most MAX_DOM_DEPTH
+		levels and MAX_DOM_NODES nodes (a pre-order prefix of the tree)."""
+		root = self._parse_single_node(node_data, parent)
+		if root is None:
+			return None
+
+		node_count = 1
+		stack: list[tuple[DOMElementNode, Iterator, int]] = []
+		if isinstance(root, DOMElementNode):
+			stack.append((root, iter(node_data.get('children') or []), 1))
+
+		while stack and node_count < MAX_DOM_NODES:
+			element, pending, depth = stack[-1]
+			child_data = next(pending, _EXHAUSTED) if depth < MAX_DOM_DEPTH else _EXHAUSTED
+			if child_data is _EXHAUSTED:
+				stack.pop()
+				continue
+			child = self._parse_single_node(child_data, element)
+			if child is None:
+				continue
+			element.children.append(child)
+			node_count += 1
+			if isinstance(child, DOMElementNode):
+				stack.append((child, iter(child_data.get('children') or []), depth + 1))
+
+		return root
+
+	def _parse_single_node(
+		self,
+		node_data: dict,
+		parent: Optional[DOMElementNode],
+	) -> Optional[DOMBaseNode]:
+		if not node_data or not isinstance(node_data, dict):
 			return None
 
 		if node_data.get('type') == 'TEXT_NODE':
+			text = node_data.get('text') or ''
 			text_node = DOMTextNode(
-				text=node_data['text'],
-				is_visible=node_data['isVisible'],
+				text=text[:MAX_TEXT_CHARS] if isinstance(text, str) else '',
+				is_visible=node_data.get('isVisible', False),
 				parent=parent,
 			)
 			return text_node
@@ -124,11 +170,16 @@ class DomService:
 				height=node_data['viewport']['height'],
 			)
 
+		attributes = {
+			key: value[:MAX_ATTRIBUTE_CHARS] if isinstance(value, str) else value
+			for key, value in (node_data.get('attributes') or {}).items()
+		}
+
 		element_node = DOMElementNode(
 			tag_name=tag_name,
 			xpath=node_data['xpath'],
-			attributes=node_data.get('attributes', {}),
-			children=[],  # Initialize empty, will fill later
+			attributes=attributes,
+			children=[],  # Filled by _parse_node
 			is_visible=node_data.get('isVisible', False),
 			is_interactive=node_data.get('isInteractive', False),
 			is_top_element=node_data.get('isTopElement', False),
@@ -139,15 +190,6 @@ class DomService:
 			page_coordinates=page_coordinates,
 			viewport_info=viewport_info,
 		)
-
-		children: list[DOMBaseNode] = []
-		for child in node_data.get('children', []):
-			if child is not None:
-				child_node = self._parse_node(child, parent=element_node)
-				if child_node is not None:
-					children.append(child_node)
-
-		element_node.children = children
 
 		return element_node
 
