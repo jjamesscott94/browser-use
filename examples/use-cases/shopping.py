@@ -1,3 +1,5 @@
+import os
+
 from langchain_openai import ChatOpenAI
 from browser_use import Agent, Browser, BrowserConfig
 from dotenv import load_dotenv
@@ -90,8 +92,7 @@ At this stage, check the basket on the top right (indicates the price) and check
 - Select **TWINT** as the payment method.
 - Check out.
 - 
-- if it's needed the userename is: nikoskalio.dev@gmail.com 
-- and the password is : TheCircuit.Migros.dev!
+- if it's needed, log in with migros_username and migros_password
 ---
 
 ### Step 7: Confirm Order & Output Summary
@@ -104,10 +105,21 @@ At this stage, check the basket on the top right (indicates the price) and check
 
 browser = Browser()
 
+# the model sees only the placeholder names; set the real values in your environment or .env
+sensitive_data = {
+    key: value
+    for key, value in {
+        "migros_username": os.getenv("MIGROS_USERNAME"),
+        "migros_password": os.getenv("MIGROS_PASSWORD"),
+    }.items()
+    if value
+}
+
 agent = Agent(
    task=task,
     llm=ChatOpenAI(model="gpt-4o"),
     browser=browser,
+    sensitive_data=sensitive_data,
     )
 
 async def main():
