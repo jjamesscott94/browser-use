@@ -53,7 +53,7 @@ from browser_use.telemetry.views import (
 	AgentRunTelemetryEvent,
 	AgentStepTelemetryEvent,
 )
-from browser_use.utils import time_execution_async
+from browser_use.utils import redact_sensitive_data, time_execution_async
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -541,6 +541,7 @@ class Agent:
 					self.browser_context,
 					check_for_new_elements=False,
 					page_extraction_llm=self.page_extraction_llm,
+					sensitive_data=self.sensitive_data,
 					check_break_if_paused=lambda: self._check_if_stopped_or_paused(),
 					available_file_paths=self.available_file_paths,
 				)
@@ -633,7 +634,10 @@ class Agent:
 				include_attributes=self.include_attributes,
 				max_error_length=self.max_error_length,
 			)
-			msg = [SystemMessage(content=system_msg), content.get_user_message(self.use_vision)]
+			user_message = content.get_user_message(self.use_vision)
+			if self.sensitive_data:
+				user_message = self.message_manager._filter_sensitive_data(user_message)
+			msg = [SystemMessage(content=redact_sensitive_data(system_msg, self.sensitive_data)), user_message]
 		else:
 			# if no browser session, we can't validate the output
 			return True
@@ -680,6 +684,7 @@ class Agent:
 				self.browser_context,
 				check_for_new_elements=False,
 				page_extraction_llm=self.page_extraction_llm,
+				sensitive_data=self.sensitive_data,
 				check_break_if_paused=lambda: self._check_if_stopped_or_paused(),
 				available_file_paths=self.available_file_paths,
 			)
@@ -741,6 +746,7 @@ class Agent:
 			updated_actions,
 			self.browser_context,
 			page_extraction_llm=self.page_extraction_llm,
+			sensitive_data=self.sensitive_data,
 			check_break_if_paused=lambda: self._check_if_stopped_or_paused(),
 		)
 
