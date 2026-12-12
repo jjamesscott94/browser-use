@@ -1,7 +1,7 @@
 import logging
 import time
 from functools import wraps
-from typing import Any, Callable, Coroutine, ParamSpec, TypeVar
+from typing import Any, Callable, Coroutine, Dict, Optional, ParamSpec, TypeVar
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,17 @@ def time_execution_async(
 		return wrapper
 
 	return decorator
+
+
+def redact_sensitive_data(value: str, sensitive_data: Optional[Dict[str, str]]) -> str:
+	"""Replace every configured sensitive value in the text with its <secret>key</secret> placeholder"""
+	if not sensitive_data or not value:
+		return value
+	# Longest values first, so a value that contains another one is not left partly visible
+	for key, val in sorted(sensitive_data.items(), key=lambda item: len(item[1] or ''), reverse=True):
+		if val:
+			value = value.replace(val, f'<secret>{key}</secret>')
+	return value
 
 
 def singleton(cls):

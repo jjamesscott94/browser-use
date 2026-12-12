@@ -53,7 +53,7 @@ from browser_use.telemetry.views import (
 	AgentRunTelemetryEvent,
 	AgentStepTelemetryEvent,
 )
-from browser_use.utils import time_execution_async
+from browser_use.utils import redact_sensitive_data, time_execution_async
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -634,6 +634,7 @@ class Agent:
 				max_error_length=self.max_error_length,
 			)
 			msg = [SystemMessage(content=system_msg), content.get_user_message(self.use_vision)]
+			msg = [self.message_manager._filter_sensitive_data(m) for m in msg]
 		else:
 			# if no browser session, we can't validate the output
 			return True
@@ -646,12 +647,13 @@ class Agent:
 		response: dict[str, Any] = await validator.ainvoke(msg)  # type: ignore
 		parsed: ValidationResult = response['parsed']
 		is_valid = parsed.is_valid
+		reason = redact_sensitive_data(parsed.reason, self.sensitive_data)
 		if not is_valid:
-			logger.info(f'❌ Validator decision: {parsed.reason}')
-			msg = f'The output is not yet correct. {parsed.reason}.'
+			logger.info(f'❌ Validator decision: {reason}')
+			msg = f'The output is not yet correct. {reason}.'
 			self._last_result = [ActionResult(extracted_content=msg, include_in_memory=True)]
 		else:
-			logger.info(f'✅ Validator decision: {parsed.reason}')
+			logger.info(f'✅ Validator decision: {reason}')
 		return is_valid
 
 	async def rerun_history(

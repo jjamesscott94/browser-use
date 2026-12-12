@@ -22,7 +22,7 @@ from browser_use.controller.views import (
 	SendKeysAction,
 	SwitchTabAction,
 )
-from browser_use.utils import time_execution_async, time_execution_sync
+from browser_use.utils import redact_sensitive_data, time_execution_async, time_execution_sync
 
 logger = logging.getLogger(__name__)
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -161,17 +161,25 @@ class Controller:
 		@self.registry.action(
 			'Extract page content to retrieve specific information from the page, e.g. all company names, a specifc description, all information about, links with companies in structured format or simply links',
 		)
-		async def extract_content(goal: str, browser: BrowserContext, page_extraction_llm: BaseChatModel):
+		async def extract_content(
+			goal: str,
+			browser: BrowserContext,
+			page_extraction_llm: BaseChatModel,
+			sensitive_data: Optional[Dict[str, str]] = None,
+		):
 			page = await browser.get_current_page()
 			import markdownify
 
-			content = markdownify.markdownify(await page.content())
+			content = redact_sensitive_data(markdownify.markdownify(await page.content()), sensitive_data)
 
 			prompt = 'Your task is to extract the content of the page. You will be given a page and a goal and you should extract all relevant information around this goal from the page. If the goal is vague, summarize the page. Respond in json format. Extraction goal: {goal}, Page: {page}'
 			template = PromptTemplate(input_variables=['goal', 'page'], template=prompt)
 			try:
-				output = page_extraction_llm.invoke(template.format(goal=goal, page=content))
-				msg = f'📄  Extracted from page\n: {output.content}\n'
+				output = page_extraction_llm.invoke(
+					redact_sensitive_data(template.format(goal=goal, page=content), sensitive_data)
+				)
+				extracted = redact_sensitive_data(str(output.content), sensitive_data)
+				msg = f'📄  Extracted from page\n: {extracted}\n'
 				logger.info(msg)
 				return ActionResult(extracted_content=msg, include_in_memory=True)
 			except Exception as e:

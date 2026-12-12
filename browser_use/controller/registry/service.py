@@ -32,7 +32,7 @@ class Registry:
 		params = {
 			name: (param.annotation, ... if param.default == param.empty else param.default)
 			for name, param in sig.parameters.items()
-			if name != 'browser' and name != 'page_extraction_llm' and name != 'available_file_paths'
+			if name not in ('browser', 'page_extraction_llm', 'available_file_paths', 'sensitive_data')
 		}
 		# TODO: make the types here work
 		return create_model(
@@ -122,6 +122,8 @@ class Registry:
 				extra_args['page_extraction_llm'] = page_extraction_llm
 			if 'available_file_paths' in parameter_names:
 				extra_args['available_file_paths'] = available_file_paths
+			if 'sensitive_data' in parameter_names:
+				extra_args['sensitive_data'] = sensitive_data
 			if is_pydantic:
 				return await action.function(validated_params, **extra_args)
 			return await action.function(**validated_params.model_dump(), **extra_args)
