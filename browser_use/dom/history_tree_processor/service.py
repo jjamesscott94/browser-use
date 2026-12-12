@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from browser_use.dom.history_tree_processor.view import DOMHistoryElement, HashedDomElement
-from browser_use.dom.views import DOMElementNode
+from browser_use.dom.views import MAX_DOM_DEPTH, DOMElementNode
 
 
 class HistoryTreeProcessor:
@@ -34,19 +34,21 @@ class HistoryTreeProcessor:
 	def find_history_element_in_tree(dom_history_element: DOMHistoryElement, tree: DOMElementNode) -> Optional[DOMElementNode]:
 		hashed_dom_history_element = HistoryTreeProcessor._hash_dom_history_element(dom_history_element)
 
-		def process_node(node: DOMElementNode):
+		def process_node(node: DOMElementNode, depth: int):
 			if node.highlight_index is not None:
 				hashed_node = HistoryTreeProcessor._hash_dom_element(node)
 				if hashed_node == hashed_dom_history_element:
 					return node
+			if depth >= MAX_DOM_DEPTH:
+				return None
 			for child in node.children:
 				if isinstance(child, DOMElementNode):
-					result = process_node(child)
+					result = process_node(child, depth + 1)
 					if result is not None:
 						return result
 			return None
 
-		return process_node(tree)
+		return process_node(tree, 1)
 
 	@staticmethod
 	def compare_history_element_and_dom_element(dom_history_element: DOMHistoryElement, dom_element: DOMElementNode) -> bool:

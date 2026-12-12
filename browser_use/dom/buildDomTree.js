@@ -2,7 +2,25 @@
     args = { doHighlightElements: true, focusHighlightIndex: -1, viewportExpansion: 0 }
 ) => {
     const { doHighlightElements, focusHighlightIndex, viewportExpansion } = args;
+    // Page content is untrusted: depth, node count and serialized size are capped so a hostile
+    // document cannot overflow the stack, the result serializer, or the Python parser.
+    const maxDepth = args.maxDepth ?? 64;
+    const maxNodes = args.maxNodes ?? 2000;
+    const maxAttributeChars = args.maxAttributeChars ?? 8192;
+    const maxTextChars = args.maxTextChars ?? 8192;
+    const maxTotalChars = args.maxTotalChars ?? 2000000;
     let highlightIndex = 0; // Reset highlight index
+    let nodeCount = 0;
+    let totalChars = 0;
+
+    function budgetExhausted() {
+        return nodeCount >= maxNodes || totalChars >= maxTotalChars;
+    }
+
+    function truncate(value, limit) {
+        if (typeof value !== 'string') return value;
+        return value.length > limit ? value.slice(0, limit) : value;
+    }
 
     // Quick check to confirm the script receives focusHighlightIndex
     console.log('focusHighlightIndex:', focusHighlightIndex);
@@ -378,13 +396,16 @@
 
 
     // Function to traverse the DOM and create nested JSON
-    function buildDomTree(node, parentIframe = null) {
-        if (!node) return null;
+    // `depth` is root-inclusive: document.body is depth 1.
+    function buildDomTree(node, parentIframe = null, depth = 1) {
+        if (!node || depth > maxDepth || budgetExhausted()) return null;
 
         // Special case for text nodes
         if (node.nodeType === Node.TEXT_NODE) {
-            const textContent = node.textContent.trim();
+            const textContent = truncate(node.textContent.trim(), maxTextChars);
             if (textContent && isTextNodeVisible(node)) {
+                nodeCount++;
+                totalChars += textContent.length;
                 return {
                     type: "TEXT_NODE",
                     text: textContent,
@@ -399,12 +420,14 @@
             return null;
         }
 
+        nodeCount++;
         const nodeData = {
-            tagName: node.tagName ? node.tagName.toLowerCase() : null,
+            tagName: node.tagName ? truncate(node.tagName.toLowerCase(), maxAttributeChars) : null,
             attributes: {},
-            xpath: node.nodeType === Node.ELEMENT_NODE ? getXPathTree(node, true) : null,
+            xpath: node.nodeType === Node.ELEMENT_NODE ? truncate(getXPathTree(node, true), maxAttributeChars) : null,
             children: [],
         };
+        totalChars += (nodeData.tagName || '').length + (nodeData.xpath || '').length;
 
         // Add coordinates for element nodes
         if (node.nodeType === Node.ELEMENT_NODE) {
@@ -478,7 +501,11 @@
             // Use getAttributeNames() instead of directly iterating attributes
             const attributeNames = node.getAttributeNames?.() || [];
             for (const name of attributeNames) {
-                nodeData.attributes[name] = node.getAttribute(name);
+                if (totalChars >= maxTotalChars) break;
+                const key = truncate(name, maxAttributeChars);
+                const value = truncate(node.getAttribute(name), maxAttributeChars);
+                nodeData.attributes[key] = value;
+                totalChars += key.length + (value || '').length;
             }
         }
 
@@ -516,12 +543,18 @@
             nodeData.shadowRoot = true;
         }
 
+        function appendChildren(childNodes, childIframe) {
+            if (depth >= maxDepth) return;
+            for (let child = childNodes.firstChild; child; child = child.nextSibling) {
+                if (budgetExhausted()) return;
+                const childData = buildDomTree(child, childIframe, depth + 1);
+                if (childData) nodeData.children.push(childData);
+            }
+        }
+
         // Handle shadow DOM
         if (node.shadowRoot) {
-            const shadowChildren = Array.from(node.shadowRoot.childNodes).map(child =>
-                buildDomTree(child, parentIframe)
-            );
-            nodeData.children.push(...shadowChildren);
+            appendChildren(node.shadowRoot, parentIframe);
         }
 
         // Handle iframes
@@ -529,19 +562,13 @@
             try {
                 const iframeDoc = node.contentDocument || node.contentWindow.document;
                 if (iframeDoc) {
-                    const iframeChildren = Array.from(iframeDoc.body.childNodes).map(child =>
-                        buildDomTree(child, node)
-                    );
-                    nodeData.children.push(...iframeChildren);
+                    appendChildren(iframeDoc.body, node);
                 }
             } catch (e) {
                 console.warn('Unable to access iframe:', node);
             }
         } else {
-            const children = Array.from(node.childNodes).map(child =>
-                buildDomTree(child, parentIframe)
-            );
-            nodeData.children.push(...children);
+            appendChildren(node, parentIframe);
         }
 
         return nodeData;
