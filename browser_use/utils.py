@@ -1,7 +1,8 @@
 import logging
+import re
 import time
 from functools import wraps
-from typing import Any, Callable, Coroutine, ParamSpec, TypeVar
+from typing import Any, Callable, Coroutine, Dict, Optional, ParamSpec, TypeVar
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,34 @@ def time_execution_async(
 		return wrapper
 
 	return decorator
+
+
+def redact_sensitive_data(text: str, sensitive_data: Optional[Dict[str, str]]) -> str:
+	"""Replace configured sensitive values in text with their <secret>key</secret> placeholder.
+
+	Besides exact matches, this also catches copies where whitespace, punctuation or
+	escape characters were inserted between the characters of a value (for example
+	markdown escaping, or a value restated with spaces between its characters).
+	"""
+	if not text or not sensitive_data:
+		return text
+
+	entries = sorted(((key, val) for key, val in sensitive_data.items() if val), key=lambda kv: len(kv[1]), reverse=True)
+	if not entries:
+		return text
+
+	separator = r'[\W_]*'
+	group_keys: list[str] = []
+	alternatives: list[str] = []
+	for key, val in entries:
+		group_keys.append(key)
+		alternatives.append('(' + separator.join(re.escape(char) for char in val) + ')')
+	pattern = re.compile('|'.join(alternatives))
+
+	def replace(match: re.Match) -> str:
+		return f'<secret>{group_keys[match.lastindex - 1]}</secret>'  # type: ignore[operator]
+
+	return pattern.sub(replace, text)
 
 
 def singleton(cls):
