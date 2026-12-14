@@ -8,6 +8,7 @@ import logging
 import os
 import platform
 import re
+import tempfile
 import textwrap
 import uuid
 from io import BytesIO
@@ -891,15 +892,30 @@ class Agent:
 			images.append(image)
 
 		if images:
-			# Save the GIF
-			images[0].save(
-				output_path,
-				save_all=True,
-				append_images=images[1:],
-				duration=duration,
-				loop=0,
-				optimize=False,
-			)
+			# The recording holds the task text and screenshots of logged-in pages, so it must
+			# be owner-only. mkstemp creates a new 0600 file, and the rename replaces whatever
+			# was at output_path (including a file or symlink owned by someone else) instead of
+			# writing through it.
+			output_dir = os.path.dirname(os.path.abspath(output_path))
+			fd, tmp_path = tempfile.mkstemp(dir=output_dir, prefix='.agent_history.', suffix='.gif.tmp')
+			try:
+				with os.fdopen(fd, 'wb') as f:
+					images[0].save(
+						f,
+						format='GIF',
+						save_all=True,
+						append_images=images[1:],
+						duration=duration,
+						loop=0,
+						optimize=False,
+					)
+				os.replace(tmp_path, output_path)
+			except BaseException:
+				try:
+					os.unlink(tmp_path)
+				except OSError:
+					pass
+				raise
 			logger.info(f'Created GIF at {output_path}')
 		else:
 			logger.warning('No images found in history to create GIF')
