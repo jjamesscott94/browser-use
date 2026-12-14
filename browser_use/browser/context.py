@@ -33,6 +33,17 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_WEB_SCHEMES = ('http', 'https')
+
+
+def _normalize_url(url: str) -> str:
+	# Match how Chromium reads a typed URL so the checked string is the one it would load:
+	# tabs and newlines are dropped, surrounding C0 controls and spaces are ignored,
+	# and in http(s) URLs a backslash is a path separator.
+	url = ''.join(c for c in url if c not in '\t\n\r')
+	url = url.strip(''.join(chr(i) for i in range(0x21)))
+	return url.replace('\\', '/')
+
 
 class BrowserContextWindowSize(TypedDict):
 	width: int
@@ -506,19 +517,24 @@ class BrowserContext:
 			await asyncio.sleep(remaining)
 
 	def _is_url_allowed(self, url: str) -> bool:
-		"""Check if a URL is allowed based on the whitelist configuration."""
-		if not self.config.allowed_domains:
-			return True
-
+		"""Check if a URL is allowed: http(s) only, restricted to the whitelist when one is configured."""
 		try:
 			from urllib.parse import urlparse
 
-			parsed_url = urlparse(url)
-			domain = parsed_url.netloc.lower()
+			normalized = _normalize_url(url)
+			parsed_url = urlparse(normalized)
+			scheme = parsed_url.scheme.lower()
 
-			# Remove port number if present
-			if ':' in domain:
-				domain = domain.split(':')[0]
+			if scheme not in _WEB_SCHEMES:
+				# Blank and error pages are what Chromium shows when no site is loaded or a load fails.
+				return not self.config.allowed_domains and (normalized == 'about:blank' or scheme == 'chrome-error')
+
+			if not self.config.allowed_domains:
+				return True
+
+			domain = (parsed_url.hostname or '').lower()
+			if not domain:
+				return False
 
 			# Check if domain matches any allowed domain pattern
 			return any(
@@ -539,10 +555,18 @@ class BrowserContext:
 				logger.error(f'Failed to go back after detecting non-allowed URL: {str(e)}')
 			raise URLNotAllowedError(f'Navigation to non-allowed URL: {page.url}')
 
+	def _validate_navigation_url(self, url: str) -> str:
+		"""Return the URL to load, or raise if it is not an allowed http(s) URL."""
+		from urllib.parse import urlparse
+
+		normalized = _normalize_url(url)
+		if urlparse(normalized).scheme.lower() not in _WEB_SCHEMES or not self._is_url_allowed(normalized):
+			raise BrowserError(f'Navigation to non-allowed URL: {url}')
+		return normalized
+
 	async def navigate_to(self, url: str):
 		"""Navigate to a URL"""
-		if not self._is_url_allowed(url):
-			raise BrowserError(f'Navigation to non-allowed URL: {url}')
+		url = self._validate_navigation_url(url)
 
 		page = await self.get_current_page()
 		await page.goto(url)
@@ -1022,8 +1046,11 @@ class BrowserContext:
 
 	async def create_new_tab(self, url: str | None = None) -> None:
 		"""Create a new tab and optionally navigate to a URL"""
-		if url and not self._is_url_allowed(url):
-			raise BrowserError(f'Cannot create new tab with non-allowed URL: {url}')
+		if url:
+			try:
+				url = self._validate_navigation_url(url)
+			except BrowserError:
+				raise BrowserError(f'Cannot create new tab with non-allowed URL: {url}')
 
 		session = await self.get_session()
 		new_page = await session.context.new_page()
