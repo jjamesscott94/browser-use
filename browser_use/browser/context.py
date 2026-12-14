@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -32,6 +33,45 @@ if TYPE_CHECKING:
 	from browser_use.browser.browser import Browser
 
 logger = logging.getLogger(__name__)
+
+
+def _makedirs_private(path: str) -> None:
+	"""Create missing directories in path as owner-only (0700); existing ones are left as they are."""
+	missing = []
+	current = os.path.abspath(path)
+	while not os.path.isdir(current):
+		missing.append(current)
+		parent = os.path.dirname(current)
+		if parent == current:
+			break
+		current = parent
+	for directory in reversed(missing):
+		try:
+			os.mkdir(directory, 0o700)
+		except FileExistsError:
+			if not os.path.isdir(directory):
+				raise
+
+
+def _write_private_json(path: str, data) -> None:
+	"""Write JSON to path as a new owner-only (0600) file, replacing any existing file atomically.
+
+	The data is written to a fresh mkstemp file and renamed over path, so it never lands
+	in an inode that was previously readable by other accounts.
+	"""
+	dirname = os.path.dirname(os.path.abspath(path))
+	_makedirs_private(dirname)
+	fd, tmp_path = tempfile.mkstemp(dir=dirname, prefix='.' + os.path.basename(path) + '.', suffix='.tmp')
+	try:
+		with os.fdopen(fd, 'w') as f:
+			json.dump(data, f)
+		os.replace(tmp_path, path)
+	except BaseException:
+		try:
+			os.unlink(tmp_path)
+		except FileNotFoundError:
+			pass
+		raise
 
 
 class BrowserContextWindowSize(TypedDict):
@@ -1059,14 +1099,7 @@ class BrowserContext:
 			try:
 				cookies = await self.session.context.cookies()
 				logger.info(f'Saving {len(cookies)} cookies to {self.config.cookies_file}')
-
-				# Check if the path is a directory and create it if necessary
-				dirname = os.path.dirname(self.config.cookies_file)
-				if dirname:
-					os.makedirs(dirname, exist_ok=True)
-
-				with open(self.config.cookies_file, 'w') as f:
-					json.dump(cookies, f)
+				_write_private_json(self.config.cookies_file, cookies)
 			except Exception as e:
 				logger.warning(f'Failed to save cookies: {str(e)}')
 
